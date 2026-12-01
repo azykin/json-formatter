@@ -1,0 +1,14 @@
+**
+!server/
+!server/**
+!public/
+!public/**
+public/bracekit-server.zip
+!scripts/
+!scripts/release.mjs
+!test/
+!test/service.test.mjs
+!Dockerfile
+!compose.yaml
+!README.md
+!.dockerignore
