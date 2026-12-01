@@ -1,3 +1,5 @@
+import {utf8Size} from "./json-core.mjs";
+
 export function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
@@ -37,14 +39,25 @@ export function lineCount(text) { return text ? text.split(/\r\n|\r|\n/).length 
 export function bytesLabel(n) {
   return n < 1024 ? n + " Б" : n < 1048576 ? (n / 1024).toLocaleString("ru-RU",{maximumFractionDigits:1}) + " КиБ" : (n / 1048576).toLocaleString("ru-RU",{maximumFractionDigits:1}) + " МиБ";
 }
-export function lineLabel(n) {
+function quantity(n, one, few, many) {
   const end = n % 10, tens = n % 100;
-  const noun = end === 1 && tens !== 11 ? "строка" : end >= 2 && end <= 4 && (tens < 12 || tens > 14) ? "строки" : "строк";
+  const noun = end === 1 && tens !== 11 ? one : end >= 2 && end <= 4 && (tens < 12 || tens > 14) ? few : many;
   return n + " " + noun;
 }
-// The editor stays usable on large files by rendering a bounded code preview.
+export function characterCount(text) {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.codePointAt(i) > 0xffff) i++;
+    count++;
+  }
+  return count;
+}
+export function metricsHtml(text, lines = lineCount(text)) {
+  return "<span>" + quantity(lines, "строка", "строки", "строк") + "</span><i></i><span>" +
+    quantity(characterCount(text), "символ", "символа", "символов") + "</span><i></i><span>" + bytesLabel(utf8Size(text)) + "</span>";
+}
+// Large documents use the native textarea without a syntax-highlight overlay.
 export const HIGHLIGHT_LIMIT = 48_000;
-export const PREVIEW_LINES = 400;
 export function highlight(text) {
   if (text.length > HIGHLIGHT_LIMIT) return escapeHtml(text);
   const tokens = /"(?:\\.|[^"\\\n\r])*"(?=\s*:)|"(?:\\.|[^"\\\n\r])*"|\b(?:true|false|null)\b|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
@@ -58,5 +71,5 @@ export function highlight(text) {
   return html + escapeHtml(text.slice(last));
 }
 export function lineNumbers(count) {
-  return Array.from({length:Math.min(count, PREVIEW_LINES)}, (_, k) => String(k + 1)).join("\n");
+  return Array.from({length:Math.min(count, 400)}, (_, k) => String(k + 1)).join("\n");
 }

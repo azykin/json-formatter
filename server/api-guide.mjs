@@ -1,5 +1,5 @@
 import {icon, escapeHtml} from "../public/assets/presentation.mjs";
-import {clientCommand, localOrigin, recipeCommand, sampleBody} from "../public/assets/api-examples.mjs";
+import {clientCommand, exampleOrigin, recipeCommand, sampleBody} from "../public/assets/api-examples.mjs";
 
 function copyButton(id, label) {
   return `<button type="button" class="icon-btn" data-copy-id="${id}" aria-label="${label}" title="${label}">${icon("copy")}</button>`;
@@ -8,7 +8,7 @@ function copyButton(id, label) {
 function recipeSnippet(name) {
   const id = "curl-" + name;
   return `<div class="snippet-head"><span>cURL · Bash</span>${copyButton(id, "Скопировать команду cURL")}</div>
-    <pre class="snippet" id="${id}" data-recipe="${name}">${escapeHtml(recipeCommand(name))}</pre>`;
+    <pre class="snippet" id="${id}">${escapeHtml(recipeCommand(name))}</pre>`;
 }
 
 export function quickApi() {
@@ -52,7 +52,7 @@ function playground() {
       <button type="button" data-client="powershell" aria-pressed="false">PowerShell</button>
       <button type="button" data-client="javascript" aria-pressed="false">JavaScript</button>
     </div>${copyButton("curl","Скопировать пример вызова")}</div>
-    <pre id="curl" class="snippet">${escapeHtml(clientCommand("curl",localOrigin,"format","2",sampleBody))}</pre>
+    <pre id="curl" class="snippet">${escapeHtml(clientCommand("curl",exampleOrigin,"format","2",sampleBody))}</pre>
     <p class="client-hint" id="client-hint">Команда для Bash, zsh или WSL.</p>
     <button class="btn primary" type="button" id="run-try">${icon("terminal")}Отправить из браузера</button>
     <div class="try-response" id="try-response" aria-live="polite" hidden><div id="http-status"></div><pre id="http-body"></pre></div>
@@ -72,10 +72,9 @@ export function apiGuide() {
         <div class="method"><span class="http-badge">POST</span><div><code>/api/v1/validate</code><p>Проверяет синтаксис. Корректный документ даёт <code>200</code> и <code>{"valid":true}</code>. При ошибке синтаксиса приходит <code>400</code> с её координатами.</p></div></div>
       </div></section>
     <section id="examples"><h2>Примеры cURL</h2>
-      <p>Готовые команды для Linux, macOS и WSL. В каждой указан адрес этой установки. Выберите способ передачи данных.</p>
-      <noscript><p>Для запуска примеров замените <code>http://127.0.0.1:8080</code> на адрес своего сервера.</p></noscript>
+      <p>Команды подходят для Linux, macOS и WSL. При запуске подставьте адрес своего сервера вместо <code>${exampleOrigin}</code>.</p>
       <div class="recipes">${curlRecipes()}</div></section>
-    <section id="try"><h2>Пробный запрос</h2><p>Выберите метод и измените тело запроса. Ниже можно скопировать код для своего клиента или отправить содержимое поля на сервер прямо отсюда.</p>
+    <section id="try"><h2>Пробный запрос</h2><p>Выберите метод и измените тело запроса. Примеры используют домен my-awesome.domain.com. Кнопка «Отправить из браузера» вызывает API этой установки.</p>
       ${playground()}</section>
     <section id="errors"><h2>Ошибки и ограничения</h2>
       <p>Максимальный размер запроса — 1 МиБ, результата — 4 МиБ, глубина — 128 уровней. Тело запроса передавайте в UTF-8 без HTTP-сжатия.</p>

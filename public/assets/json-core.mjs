@@ -14,13 +14,16 @@ export class JsonIssue extends Error {
   }
 }
 
-// Walk the original lexemes. JSON numbers, escapes, key order and duplicate keys
-// survive whitespace edits without a round trip through JavaScript objects.
-export function processJson(source, mode = "format", indent = "2", withTree = false) {
-  if (source.length > MAX_INPUT || utf8Size(source) > MAX_INPUT) {
-    throw new JsonIssue("INPUT_TOO_LARGE", "Документ превышает 1 МиБ.", "");
-  }
-  if (!["format", "minify", "validate"].includes(mode)) throw new TypeError("Unknown operation");
+export function checkSize(source, limit) {
+  if (source.length <= limit && (source.length <= limit / 3 || utf8Size(source) <= limit)) return;
+  if (limit === MAX_INPUT) throw new JsonIssue("INPUT_TOO_LARGE", "Документ превышает 1 МиБ.", "");
+  throw new JsonIssue("OUTPUT_TOO_LARGE", "Текст результата превышает 4 МиБ.", "");
+}
+
+// Walk the original lexemes so numbers, escapes, key order and duplicate keys survive.
+export function processJson(source, mode = "format", indent = "2", withTree = false, inputLimit = MAX_INPUT) {
+  checkSize(source, inputLimit);
+  if (!["format", "minify", "validate", "jsonl"].includes(mode)) throw new TypeError("Unknown operation");
   if (mode === "format" && !["2", "3", "4", "tab"].includes(indent)) {
     throw new JsonIssue("INVALID_INDENT", "Допустимый отступ: 2, 3, 4 пробела или tab.", "");
   }
@@ -87,9 +90,10 @@ export function processJson(source, mode = "format", indent = "2", withTree = fa
     if (first === "{" || first === "[") {
       if (depth >= MAX_DEPTH) fail("Максимальная вложенность — 128 уровней.", "DEPTH_LIMIT");
       const object = first === "{";
+      const topLevelRecords = mode === "jsonl" && depth === 0 && !object;
       const end = object ? "}" : "]";
       const node = record ? {kind: object ? "object" : "array", children: [], count: 0} : null;
-      put(first);
+      if (!topLevelRecords) put(first);
       index++;
       whitespace();
       if (source[index] !== end) {
@@ -112,14 +116,14 @@ export function processJson(source, mode = "format", indent = "2", withTree = fa
           whitespace();
           if (source[index] === end) break;
           if (source[index] !== ",") fail("Ожидается запятая или «" + end + "».");
-          put(",");
+          put(topLevelRecords ? "\n" : ",");
           index++;
           whitespace();
         }
         if (node) node.count = count;
         newline(depth);
       }
-      put(end);
+      if (!topLevelRecords) put(end);
       index++;
       return node;
     }

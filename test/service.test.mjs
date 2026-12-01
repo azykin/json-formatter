@@ -4,6 +4,8 @@ import {once} from "node:events";
 import http from "node:http";
 import {createServer} from "../server/start.mjs";
 import {processJson, MAX_INPUT, MAX_DEPTH} from "../public/assets/json-core.mjs";
+import {ResultDocument} from "../public/assets/result-document.mjs";
+import {characterCount, metricsHtml} from "../public/assets/presentation.mjs";
 
 let server, origin;
 before(async () => {
@@ -21,6 +23,8 @@ test("Root and HEAD serve a real editor with discovery links", async () => {
   const root = await fetch(origin);
   assert.equal(root.status,200);assert.match(root.headers.get("content-type"),/text\/html/);
   const html = await root.text();assert.match(html,/<textarea id="source"/);assert.match(html,/<title>Форматтер JSON/);
+  assert.match(html,/<textarea id="output" aria-label="JSON результата"/);
+  assert.match(html,/id="jsonl-tab"/);assert.match(html,/https:\/\/my-awesome\.domain\.com\/api\/v1\/format/);
   assert.match(root.headers.get("link"),/service-desc/);
   const head = await fetch(origin,{method:"HEAD"});assert.equal(head.status,200);assert.equal(await head.text(),"");
 });
@@ -29,7 +33,9 @@ test("Health, API discovery, OpenAPI and documentation are reachable", async () 
   const discovery = await (await fetch(origin + "/api/v1")).json();assert.equal(discovery.endpoints.length,3);
   const spec = await (await fetch(origin + "/openapi.json")).json();assert.equal(spec.openapi,"3.1.0");
   assert.ok(spec.paths["/api/v1/format"].post);assert.ok(spec.paths["/api/v1/validate"].post);
-  assert.match(await (await fetch(origin + "/docs")).text(),/Пробный запрос/);
+  const docs = await (await fetch(origin + "/docs")).text();
+  assert.match(docs,/Пробный запрос/);
+  assert.match(docs,/my-awesome\.domain\.com\/api\/v1\/minify/);
 });
 test("Public assets, self-host archive and real 404 responses",async () => {
   for (const [path, type] of [["/assets/app.mjs","javascript"],["/assets/style.css","css"],["/assets/braces.svg","svg"],["/assets/fonts/inter-cyrillic.woff2","woff2"]]) {
@@ -101,6 +107,66 @@ test("A large tree preview is bounded while full output survives",() => {
   const raw = "[" + Array(6000).fill("1").join(",") + "]";
   const result = processJson(raw,"minify","2",true);
   assert.equal(result.treeTruncated,true);assert.equal(result.tree.count,6000);assert.equal(result.tree.children.length,4999);assert.equal(result.text,raw);
+});
+test("JSONL splits only the root array and preserves JSON lexemes", () => {
+  const first = String.raw`{"x":900719925474099312345,"x":"\u0041,\n","nested":[[1,2],3]}`;
+  const records = [first, "[true,false]", "null", "-0", "1.20e-09"];
+  const json = "[" + records.join(",") + "]";
+  const doc = new ResultDocument(processJson(json).text, "format", "2");
+  assert.equal(doc.text("jsonl"), records.join("\n"));
+  doc.edit("jsonl", records.join("\r\n") + "\r\n");
+  assert.equal(processJson(doc.text("code"), "minify").text, json);
+  assert.equal(doc.tree().tree.count, records.length);
+  for (const [source, lines] of [["[]",""],["[1]","1"],["null","null"],["{}","{}"],["[[1,2]]","[1,2]"]]) {
+    const result = new ResultDocument(source,"minify","2");
+    assert.equal(result.text("jsonl"), lines);
+    result.edit("jsonl",lines);
+    assert.equal(result.text("code"),source);
+  }
+});
+test("Alternate views retain exact drafts and invalid JSONL points to the offending record", () => {
+  const result = new ResultDocument('{"x":1}', "minify", "2");
+  const handEdited = '  { "x" : 42 }\n';
+  result.edit("code",handEdited);
+  assert.equal(result.text("jsonl"),'{"x":42}');
+  assert.equal(result.text("code"),handEdited);
+  const invalid = ' {"x":42} \n{]\n';
+  result.edit("jsonl",invalid);
+  assert.throws(() => result.tree(), {code:"INVALID_JSON",line:2,column:2});
+  assert.equal(result.text("jsonl"),invalid);
+  result.edit("jsonl",'{"x":42}\n\n');
+  assert.throws(() => result.text("code"),{line:2,column:1});
+  result.edit("jsonl",' {"x":99} \n');
+  assert.equal(result.text("code"),'{"x":99}');
+  assert.equal(result.text("jsonl"),' {"x":99} \n');
+  result.edit("jsonl",'[1,2]\n');
+  assert.equal(result.text("code"),'[[1,2]]');
+  result.edit("jsonl",'7\n8');
+  assert.equal(result.text("code"),'[7,8]');
+  result.edit("code","{");
+  assert.throws(() => result.text("jsonl"),{code:"INVALID_JSON"});
+  assert.equal(result.text("code"),"{");
+});
+test("Character and byte counts describe the exact text of each view", () => {
+  const compact = '["я","🚀"]';
+  const pretty = processJson(compact).text;
+  const lines = processJson(compact, "jsonl").text;
+  assert.equal(characterCount(compact),9);
+  assert.equal(characterCount(pretty),16);
+  assert.equal(characterCount(lines),7);
+  assert.match(metricsHtml("🚀\n"),/2 строки.*2 символа.*5 Б/);
+  assert.match(metricsHtml(""),/0 строк.*0 символов.*0 Б/);
+});
+test("Formatted output larger than the HTTP input limit stays editable in other views", () => {
+  const compact = "[" + "0,".repeat(95000) + "0]";
+  const pretty = processJson("[[" + compact + "]]", "format", "4").text;
+  assert.ok(pretty.length > MAX_INPUT);
+  const doc = new ResultDocument(pretty, "format", "4");
+  const line = "[" + compact + "]";
+  assert.equal(doc.text("jsonl"),line);
+  doc.edit("jsonl",line + "\n");
+  assert.equal(doc.text("code"),pretty);
+  assert.equal(doc.tree().tree.count,1);
 });
 test("Browser processing and HTTP produce the same result under concurrent calls",async () => {
   await Promise.all(Array.from({length:12},async (_,i) => {

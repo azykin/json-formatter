@@ -1,6 +1,7 @@
-import {examples, JsonIssue, MAX_INPUT, processJson, utf8Size} from "./json-core.mjs";
-import {icon, escapeHtml, highlight, bytesLabel, lineCount, lineLabel, lineNumbers, PREVIEW_LINES, HIGHLIGHT_LIMIT} from "./presentation.mjs";
-import {apiPath, clientCommand, recipeCommand} from "./api-examples.mjs";
+import {examples, JsonIssue, MAX_INPUT, MAX_OUTPUT, processJson} from "./json-core.mjs";
+import {icon, escapeHtml, highlight, lineCount, metricsHtml, HIGHLIGHT_LIMIT} from "./presentation.mjs";
+import {ResultDocument} from "./result-document.mjs";
+import {apiPath, clientCommand, exampleOrigin} from "./api-examples.mjs";
 
 const $ = id => document.getElementById(id);
 let toastTimer;
@@ -57,10 +58,48 @@ async function copyText(text) {
   }
   notify("Скопировано в буфер обмена");
 }
-function stats(node, text) {
-  node.innerHTML = "<span>" + lineLabel(lineCount(text)) + "</span><i></i><span>" + bytesLabel(utf8Size(text)) + "</span>";
+function bindTextEditor(field, mirror, gutter, metrics) {
+  let totalLines = 0;
+  function scroll() {
+    mirror.style.transform = "translate(" + -field.scrollLeft + "px," + -field.scrollTop + "px)";
+    const lineHeight = parseFloat(getComputedStyle(field).lineHeight);
+    if (!lineHeight || !field.clientHeight) return;
+    const first = Math.max(0, Math.floor(field.scrollTop / lineHeight));
+    const visible = Math.ceil(field.clientHeight / lineHeight) + 2;
+    const count = Math.min(Math.max(0, totalLines - first), visible);
+    gutter.textContent = Array.from({length:count}, (_, i) => String(first + i + 1)).join("\n");
+    gutter.style.transform = "translateY(" + -(field.scrollTop % lineHeight) + "px)";
+  }
+  field.addEventListener("scroll", scroll);
+  window.addEventListener("resize", scroll);
+  document.fonts?.ready.then(scroll);
+  return function refresh() {
+    const text = field.value;
+    const lines = lineCount(text);
+    totalLines = Math.max(1, lines);
+    const plain = text.length > HIGHLIGHT_LIMIT;
+    field.classList.toggle("plain", plain);
+    mirror.innerHTML = plain ? "" : highlight(text) + "\n";
+    metrics.innerHTML = metricsHtml(text, lines);
+    scroll();
+  };
 }
-function makeTreeBranch(data, label, level = 0) {
+
+function visibleTreeText(root) {
+  const rows = [];
+  function visit(node) {
+    if (node.classList.contains("tree-leaf")) {
+      rows.push(node.textContent);
+    } else if (node.tagName === "DETAILS") {
+      rows.push(node.firstElementChild.textContent);
+      const children = node.querySelector(":scope > .tree-children");
+      if (node.open && children) for (const child of children.children) visit(child);
+    }
+  }
+  if (root) visit(root);
+  return rows.join("\n");
+}
+function makeTreeBranch(data, label, onChange, level = 0) {
   const box = document.createElement(data.children ? "details" : "div");
   box.className = data.children ? "tree-branch" : "tree-leaf";
   const labelHtml = label === null ? "" : '<span class="tree-label">' + escapeHtml(label) + '</span><span class="tree-colon">: </span>';
@@ -81,13 +120,13 @@ function makeTreeBranch(data, label, level = 0) {
     const end = Math.min(offset + 60, data.children.length);
     for (; offset < end; offset++) {
       const row = data.children[offset];
-      items.append(makeTreeBranch(row.value, row.key === null ? String(row.index) : row.key, level + 1));
+      items.append(makeTreeBranch(row.value, row.key === null ? String(row.index) : row.key, onChange, level + 1));
     }
     if (offset < data.children.length) {
       const more = document.createElement("button");
       more.className = "tree-more";
       more.textContent = "Показать ещё " + Math.min(60, data.children.length - offset);
-      more.addEventListener("click", addBatch);
+      more.addEventListener("click", () => {addBatch();onChange();});
       items.append(more);
     }
   }
@@ -98,16 +137,23 @@ function makeTreeBranch(data, label, level = 0) {
     addBatch();
     box.append(items);
   }
-  box.addEventListener("toggle", () => {if (box.open) populate();});
+  box.addEventListener("toggle", () => {
+    if (box.open) populate();
+    if (box.isConnected) onChange();
+  });
   if (level === 0) {box.open = true; populate();}
   return box;
 }
 
 function editor() {
-  const source = $("source"), mirror = $("mirror"), out = $("output");
+  const source = $("source"), out = $("output");
   const codeView = $("code-view"), treeView = $("tree-view"), message = $("result-message");
-  let result = null, view = "code", count = 0, lastMode = "format", fileSequence = 0;
-  let starterExample = true, dirty = false, pasteInProgress = false, pasteTimer;
+  const outStats = $("out-stats");
+  const syncInput = bindTextEditor(source, $("mirror"), $("in-gutter"), $("in-stats"));
+  const syncOutput = bindTextEditor(out, $("out-mirror"), $("out-gutter"), outStats);
+  const views = ["code", "tree", "jsonl"];
+  let result = null, view = "code", fileSequence = 0;
+  let starterExample = true, dirty = false, useEditedResult = false, pasteInProgress = false, pasteTimer;
   const lineHeight = () => parseFloat(getComputedStyle(source).lineHeight);
   if (/Mac|iPhone|iPad/.test(navigator.platform)) $("shortcut").textContent = "⌘ ↵";
 
@@ -116,24 +162,9 @@ function editor() {
     const line = head.split("\n").length;
     $("cursor").textContent = "Стр " + line + ", стлб " + (head.length - head.lastIndexOf("\n"));
   }
-  function scrollInput() {
-    mirror.style.transform = "translate(" + -source.scrollLeft + "px," + -source.scrollTop + "px)";
-    const lh = lineHeight();
-    if (!lh) return;
-    const first = Math.max(0, Math.floor(source.scrollTop / lh));
-    const visible = Math.ceil(source.clientHeight / lh) + 2;
-    const n = Math.min(Math.max(0, count - first), visible);
-    $("in-gutter").textContent = Array.from({length:n}, (_,i) => String(first + i + 1)).join("\n");
-    $("in-gutter").style.transform = "translateY(" + -(source.scrollTop % lh) + "px)";
-  }
   function syncSource() {
-    const value = source.value;
-    count = Math.max(1,lineCount(value));
-    const large = value.length > HIGHLIGHT_LIMIT;
-    source.classList.toggle("plain",large);
-    mirror.innerHTML = large ? "" : highlight(value) + "\n";
-    stats($("in-stats"),value);
-    scrollInput();position();
+    syncInput();
+    position();
     source.removeAttribute("aria-invalid");
   }
   function state(text, cls, glyph) {
@@ -142,21 +173,27 @@ function editor() {
     el.innerHTML = icon(glyph) + "<span>" + escapeHtml(text) + "</span>";
   }
   function tabs(enabled) {
-    for (const id of ["code-tab","tree-tab"]) $(id).disabled = !enabled;
+    for (const name of views) {
+      const tab = $(name + "-tab");
+      tab.disabled = !enabled;
+      tab.setAttribute("aria-pressed", String(name === view));
+    }
     for (const id of ["copy","download"]) $(id).disabled = !enabled || dirty;
-    $("code-tab").setAttribute("aria-pressed", String(view === "code"));
-    $("tree-tab").setAttribute("aria-pressed", String(view === "tree"));
   }
   function showMessage(title, detail, glyph = "brackets", cls = "") {
     codeView.hidden = treeView.hidden = true;
     treeView.replaceChildren();
-    out.textContent = "";
+    out.value = "";
+    $("out-mirror").textContent = "";
     $("out-gutter").textContent = "";
+    outStats.removeAttribute("title");
+    outStats.innerHTML = metricsHtml("");
     message.hidden = false;
     message.className = "result-message " + cls;
     message.innerHTML = '<div class="state-glyph">' + icon(glyph) + '</div><strong>' + escapeHtml(title) + '</strong><p>' + escapeHtml(detail) + '</p>';
   }
   function setPending() {
+    useEditedResult = false;
     if (source.value && result) {
       if (!dirty) {
         dirty = true;
@@ -167,55 +204,83 @@ function editor() {
     }
     dirty = true;
     result = null;view = "code";tabs(false);
-    stats($("out-stats"),"");
     state(source.value ? "Ожидает запуска" : "Ожидание ввода","","end");
     showMessage(source.value ? "Исходный JSON изменён" : "Здесь появится результат", source.value ? "Выберите операцию или нажмите " + $("shortcut").textContent + "." : "Вставьте JSON или выберите готовый пример.");
   }
-  function render() {
-    if (!result) return;
+  function treeMetrics() {
+    if (view === "tree" && !treeView.hidden) outStats.innerHTML = metricsHtml(visibleTreeText(treeView.firstElementChild));
+  }
+  function render(next) {
+    // Resolve the new view first. If conversion fails the live draft keeps its caret and text.
+    const tree = next === "tree" ? result.tree() : null;
+    const text = tree ? null : result.text(next);
+    view = next;
     message.hidden = true;
-    codeView.hidden = view !== "code";treeView.hidden = view !== "tree";
+    codeView.hidden = view === "tree";
+    treeView.hidden = view !== "tree";
+    treeView.replaceChildren();
     tabs(true);
-    if (view === "code") {
-      const preview = result.text.slice(0, HIGHLIGHT_LIMIT);
-      const lines = preview.split(/\r\n|\r|\n/);
-      const shown = lines.slice(0, PREVIEW_LINES).join("\n");
-      const limited = result.text.length > HIGHLIGHT_LIMIT || lines.length > PREVIEW_LINES;
-      out.innerHTML = highlight(shown) + (limited ? '<span class="preview-cut">\n… Предпросмотр сокращён. Копирование и скачивание сохраняют весь результат.</span>' : "");
-      $("out-gutter").textContent = lineNumbers(lineCount(shown));
-      codeView.scrollTop = codeView.scrollLeft = 0;
-    } else {
-      treeView.replaceChildren(makeTreeBranch(result.tree, null));
-      if (result.treeTruncated) {
-        const note = document.createElement("p");note.className = "tree-note";
+    if (tree) {
+      treeView.append(makeTreeBranch(tree.tree, null, treeMetrics));
+      if (tree.treeTruncated) {
+        const note = document.createElement("p");
+        note.className = "tree-note";
         note.textContent = "Показаны первые 5 000 узлов. Полный документ доступен для скачивания.";
         treeView.append(note);
       }
+      outStats.title = "Текст видимых строк дерева с переносами между ними";
+      treeMetrics();
+    } else {
+      outStats.removeAttribute("title");
+      out.setAttribute("aria-label", view === "jsonl" ? "JSONL результата" : "JSON результата");
+      out.placeholder = view === "jsonl" ? "По одному значению JSON на строку…" : "Введите JSON…";
+      if (out.value !== text) {
+        out.value = text;
+        out.setSelectionRange(0, 0);
+        out.scrollTop = out.scrollLeft = 0;
+      }
+      syncOutput();
     }
   }
-  function run(mode, announce = true) {
-    dirty = false;
-    lastMode = mode;
+  function draftError(error) {
+    if (!(error instanceof JsonIssue)) throw error;
+    const located = ["INVALID_JSON", "DEPTH_LIMIT"].includes(error.code);
+    const label = located ? "Стр. " + error.line + ", стлб. " + error.column : "Превышен лимит";
+    if (located) out.setAttribute("aria-invalid", "true");
+    state(label, "error", "alert");
+    notify(label + ". " + error.message);
+  }
+  function switchView(next) {
+    if (!result || next === view) return;
     try {
-      const data = processJson(source.value, mode, $("indent").value, mode !== "validate");
+      render(next);
+    } catch (error) {
+      draftError(error);
+    }
+  }
+  function run(mode, announce = true, fromResult = false) {
+    fromResult = fromResult && result !== null;
+    try {
+      const raw = fromResult ? result.text("code") : source.value;
+      const indent = $("indent").value;
+      const data = processJson(raw, mode, indent, false, fromResult ? MAX_OUTPUT : MAX_INPUT);
+      dirty = false;
+      useEditedResult = fromResult;
       source.removeAttribute("aria-invalid");
-      view = "code";
-      if (mode === "validate") {
-        result = null;tabs(false);
-        showMessage("JSON корректен","Документ прошёл синтаксическую проверку.","checkCircle","valid-message");
-        stats($("out-stats"),source.value);
-        state("Проверено","ok","checkCircle");
-      } else {
-        result = data;
-        stats($("out-stats"),result.text);
-        state(mode === "minify" ? "Сжато" : "Валидный JSON","ok","checkCircle");
-        render();
+      out.removeAttribute("aria-invalid");
+      if (mode !== "validate" || !fromResult) {
+        result = mode === "validate" ? new ResultDocument(raw, "format", indent) : new ResultDocument(data.text, mode, indent);
+        render("code");
       }
+      const label = mode === "validate" ? "Проверено" : mode === "minify" ? "Сжато" : "Валидный JSON";
+      state(label, "ok", "checkCircle");
       if (announce) notify(mode === "validate" ? "Проверка завершена" : mode === "minify" ? "JSON сжат" : "JSON отформатирован");
     } catch (error) {
       if (!(error instanceof JsonIssue)) throw error;
+      if (fromResult) {draftError(error);return;}
+      dirty = useEditedResult = false;
       result = null;view = "code";tabs(false);
-      stats($("out-stats"),"");state("Ошибка","error","alert");
+      state("Ошибка","error","alert");
       const hasLocation = ["INVALID_JSON","DEPTH_LIMIT"].includes(error.code);
       if (hasLocation) source.setAttribute("aria-invalid","true");
       showMessage(hasLocation ? "Ошибка в JSON" : "Не удалось обработать документ", error.message,"alert","error-message");
@@ -230,7 +295,6 @@ function editor() {
     }
   }
 
-  source.addEventListener("scroll",scrollInput);
   const isPaste = type => type === "insertFromPaste" || type === "insertFromPasteAsQuotation";
   function selectStarter() {
     if (starterExample && source.selectionStart === source.selectionEnd) source.select();
@@ -258,12 +322,10 @@ function editor() {
     else setPending();
   });
   for (const evt of ["keyup","click","select","focus"]) source.addEventListener(evt,position);
-  window.addEventListener("resize",scrollInput);
-  document.fonts?.ready.then(scrollInput);
-  for (const mode of ["format","minify","validate"]) $(mode).addEventListener("click",()=>run(mode));
-  $("indent").addEventListener("change",()=>{if(source.value && !dirty) run("format");});
+  for (const mode of ["format","minify","validate"]) $(mode).addEventListener("click",()=>run(mode, true, useEditedResult));
+  $("indent").addEventListener("change",()=>{if((source.value || useEditedResult) && !dirty) run("format", true, useEditedResult);});
   document.addEventListener("keydown",event => {
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {event.preventDefault();run("format");}
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {event.preventDefault();run("format", true, event.target !== source && (useEditedResult || event.target === out));}
   });
   $("example").addEventListener("change",event => {
     const item = examples[event.target.value];
@@ -295,13 +357,35 @@ function editor() {
   drop.addEventListener("dragover",event => {if(event.dataTransfer.types.includes("Files")) {event.preventDefault();drop.classList.add("dragging");}});
   drop.addEventListener("dragleave",event => {if (!drop.contains(event.relatedTarget)) drop.classList.remove("dragging");});
   drop.addEventListener("drop",event => {event.preventDefault();drop.classList.remove("dragging");void loadFile(event.dataTransfer.files[0]);});
-  $("code-tab").addEventListener("click",()=>{view = "code";render();});
-  $("tree-tab").addEventListener("click",()=>{view = "tree";render();});
-  $("copy").addEventListener("click",()=>{if(result) void copyText(result.text);});
-  $("download").addEventListener("click",()=> {
+  for (const name of views) $(name + "-tab").addEventListener("click", () => switchView(name));
+  out.addEventListener("input", () => {
+    result.edit(view, out.value);
+    useEditedResult = true;
+    dirty = false;
+    out.removeAttribute("aria-invalid");
+    syncOutput();
+    tabs(true);
+    state("Результат изменён", "stale", "cursor");
+  });
+  codeView.addEventListener("mousedown", event => {
+    if (event.target === codeView) {event.preventDefault();out.focus();}
+  });
+  $("output-pane").addEventListener("keydown", event => {
+    if (!result || !(event.ctrlKey || event.metaKey) || event.altKey || !(event.key.toLowerCase() === "a" || event.code === "KeyA")) return;
+    event.preventDefault();
+    if (view === "tree") render("code");
+    out.focus();
+    out.select();
+  });
+  $("copy").addEventListener("click", () => {if (result) void copyText(result.text(view));});
+  $("download").addEventListener("click", () => {
     if (!result) return;
-    const url = URL.createObjectURL(new Blob([result.text], {type:"application/json"}));
-    const a = document.createElement("a");a.href = url;a.download = lastMode === "minify" ? "minified.json" : "formatted.json";
+    const lines = view === "jsonl";
+    const type = lines ? "application/x-ndjson" : "application/json";
+    const url = URL.createObjectURL(new Blob([result.text(view)], {type}));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = lines ? "result.jsonl" : result.mode === "minify" ? "minified.json" : "formatted.json";
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
   });
   source.setSelectionRange(0,0);syncSource();run("format",false);
@@ -313,13 +397,13 @@ function docs() {
   const hints = {
     curl: "Команда для Bash, zsh или WSL.",
     powershell: "Сохраните тело запроса в input.json в UTF-8. PowerShell прочитает его из текущей папки.",
-    javascript: "Выполните в консоли этой страницы или в ES-модуле Node.js."
+    javascript: "Подставьте адрес сервера и выполните в консоли его страницы или в ES-модуле Node.js."
   };
   let client = "curl", revision = 0;
 
   function updateCode() {
     $("try-indent-label").hidden = method.value !== "format";
-    $("curl").textContent = clientCommand(client, location.origin, method.value, indent.value, input.value);
+    $("curl").textContent = clientCommand(client, exampleOrigin, method.value, indent.value, input.value);
     $("client-hint").textContent = hints[client];
     for (const control of clients) control.setAttribute("aria-pressed", String(control.dataset.client === client));
   }
@@ -357,9 +441,6 @@ function docs() {
   });
 }
 
-for (const block of document.querySelectorAll("[data-recipe]")) {
-  block.textContent = recipeCommand(block.dataset.recipe, location.origin);
-}
 for (const button of document.querySelectorAll("[data-copy-id]")) {
   button.addEventListener("click", () => copyText($(button.dataset.copyId).textContent));
 }

@@ -1,4 +1,4 @@
-export const localOrigin = "http://127.0.0.1:8080";
+export const exampleOrigin = "https://my-awesome.domain.com";
 export const sampleBody = '{"id":42,"active":true}';
 
 export function apiPath(operation, indent = "2") {
@@ -21,7 +21,7 @@ function curlPost(url, data, options = {}) {
   return args.join(" \\\n");
 }
 
-export function recipeCommand(name, origin = localOrigin) {
+export function recipeCommand(name, origin = exampleOrigin) {
   switch (name) {
     case "format":
       return curlPost(origin + apiPath("format", "4"), sampleBody);
